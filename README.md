@@ -36,7 +36,7 @@
 ### 1. 下载并启动
 
 1. 打开 [Releases 页面](https://github.com/loushurui93-art/ncm-to-mp3/releases/latest)。
-2. 下载 `NCM转MP3.exe`。
+2. 下载 `NCM.MP3.exe`。
 3. 在 64 位 Windows 上双击运行，无需安装依赖。
 
 发布版未购买代码签名证书。如果 Windows SmartScreen 显示提示，请先确认下载地址是本仓库的 Releases 页面，并核对发布说明中的 SHA-256 校验值。
