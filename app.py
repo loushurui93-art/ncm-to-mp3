@@ -40,9 +40,7 @@ class ConverterApp(TkinterDnD.Tk):
         self.running = False
         self.next_id = 1
         self.output_dir = tk.StringVar(value=str(Path.home() / "Music" / "MP3输出"))
-        self.ekey = tk.StringVar()
-        self.ekey_db = tk.StringVar()
-        self.status_text = tk.StringVar(value="添加加密音乐或音频文件，即可开始转换")
+        self.status_text = tk.StringVar(value="添加音乐即可转换，QQ 加密文件将自动获取密钥")
         self.progress_text = tk.StringVar(value="等待任务")
         self._set_icon()
         self._configure_styles()
@@ -173,7 +171,7 @@ class ConverterApp(TkinterDnD.Tk):
         ).pack(anchor="w", pady=(3, 0))
         privacy = tk.Label(
             header,
-            text="●  本地转换 · 文件不上传",
+            text="●  本地转换 · 自动取钥 · 文件不上传",
             bg=PANEL_ALT,
             fg=ACCENT,
             padx=13,
@@ -211,7 +209,7 @@ class ConverterApp(TkinterDnD.Tk):
         drop_title.bind("<Button-1>", lambda _event: self._add_files())
         drop_hint = tk.Label(
             drop_content,
-            text="NCM / QQ音乐加密 / FLAC / WAV / M4A / OGG  ·  支持批量转换",
+            text="NCM / QQ音乐加密自动取钥 / FLAC / WAV / M4A / OGG  ·  支持批量转换",
             bg=PANEL,
             fg=MUTED,
             font=("Microsoft YaHei UI", 9),
@@ -253,8 +251,6 @@ class ConverterApp(TkinterDnD.Tk):
         tk.Label(output_frame, text="保存到", bg=BG, fg=MUTED).pack(side="left")
         self.output_entry = ttk.Entry(output_frame, textvariable=self.output_dir)
         self.output_entry.pack(side="left", fill="x", expand=True, padx=(12, 8))
-        self.key_button = ttk.Button(output_frame, text="QQ 密钥设置", command=self._open_key_settings)
-        self.key_button.pack(side="left", padx=(0, 8))
         self.browse_button = ttk.Button(output_frame, text="更改目录", command=self._choose_output)
         self.browse_button.pack(side="left")
 
@@ -383,7 +379,7 @@ class ConverterApp(TkinterDnD.Tk):
         self.details.clear()
         self.progress.configure(value=0)
         self.progress_text.set("等待任务")
-        self.status_text.set("添加加密音乐或音频文件，即可开始转换")
+        self.status_text.set("添加音乐即可转换，QQ 加密文件将自动获取密钥")
         self._update_count()
 
     def _update_count(self):
@@ -397,53 +393,6 @@ class ConverterApp(TkinterDnD.Tk):
         folder = filedialog.askdirectory(title="选择 MP3 保存目录", initialdir=self.output_dir.get())
         if folder:
             self.output_dir.set(folder)
-
-    def _open_key_settings(self):
-        if self.running:
-            return
-        window = tk.Toplevel(self)
-        window.title("QQ 音乐密钥设置")
-        window.geometry("650x320")
-        window.minsize(580, 300)
-        window.configure(bg=BG)
-        window.transient(self)
-        window.grab_set()
-        frame = tk.Frame(window, bg=BG, padx=26, pady=22)
-        frame.pack(fill="both", expand=True)
-        tk.Label(
-            frame,
-            text="仅缺少内嵌密钥的 QQ 音乐文件需要此项",
-            bg=BG,
-            fg=TEXT,
-            font=("Microsoft YaHei UI", 13, "bold"),
-        ).pack(anchor="w")
-        tk.Label(
-            frame,
-            text="QTag / PcV1Legacy 文件通常可直接转换。STag / MusicEx 文件需提供单曲 EKey，"
-                 "或选择安卓 QQ 音乐的 player_process_db 密钥库。密钥仅用于本次本地转换。",
-            bg=BG,
-            fg=MUTED,
-            justify="left",
-            wraplength=580,
-        ).pack(anchor="w", pady=(8, 18))
-        tk.Label(frame, text="单曲 EKey（可选）", bg=BG, fg=MUTED).pack(anchor="w")
-        ttk.Entry(frame, textvariable=self.ekey).pack(fill="x", pady=(6, 14))
-        tk.Label(frame, text="player_process_db 密钥库（可选）", bg=BG, fg=MUTED).pack(anchor="w")
-        database_row = tk.Frame(frame, bg=BG)
-        database_row.pack(fill="x", pady=(6, 16))
-        ttk.Entry(database_row, textvariable=self.ekey_db).pack(side="left", fill="x", expand=True)
-
-        def choose_database():
-            filename = filedialog.askopenfilename(
-                title="选择 player_process_db 密钥库",
-                filetypes=[("SQLite 密钥库", "*.db *.sqlite *"), ("所有文件", "*.*")],
-                parent=window,
-            )
-            if filename:
-                self.ekey_db.set(filename)
-
-        ttk.Button(database_row, text="选择文件", command=choose_database).pack(side="left", padx=(8, 0))
-        ttk.Button(frame, text="完成", style="Accent.TButton", command=window.destroy).pack(side="right")
 
     def _open_output(self):
         folder = Path(self.output_dir.get()).expanduser()
@@ -469,10 +418,11 @@ class ConverterApp(TkinterDnD.Tk):
             self.tree.set(item, "status", "等待中")
             self.tree.item(item, tags=())
         self._set_controls("disabled")
-        ekey = self.ekey.get().strip() or None
-        ekey_db = self.ekey_db.get().strip() or None
+        from qq_ekey import EKeyFetcher
+
+        ekey_fetcher = EKeyFetcher()
         worker = threading.Thread(
-            target=self._worker, args=(tasks, output, ekey, ekey_db), daemon=True
+            target=self._worker, args=(tasks, output, ekey_fetcher), daemon=True
         )
         worker.start()
 
@@ -481,21 +431,20 @@ class ConverterApp(TkinterDnD.Tk):
             self.add_button,
             self.folder_button,
             self.clear_button,
-            self.key_button,
             self.browse_button,
             self.start_button,
         ):
             widget.configure(state=state)
         self.output_entry.configure(state=state)
 
-    def _worker(self, tasks, output, ekey, ekey_db):
+    def _worker(self, tasks, output, ekey_fetcher):
         succeeded = 0
         failed = 0
         for index, (item, path) in enumerate(tasks, start=1):
             self.events.put(("row", item, "转换中…", ""))
             self.events.put(("working", index, len(tasks), path.name))
             try:
-                result = convert_to_mp3(path, output, ekey=ekey, ekey_db=ekey_db)
+                result = convert_to_mp3(path, output, ekey_fetcher=ekey_fetcher)
                 succeeded += 1
                 label = f"已完成 · {result.bitrate} kbps"
                 self.events.put(("success", item, label, result.output))

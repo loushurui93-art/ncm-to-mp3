@@ -1,13 +1,14 @@
 # 声纹 · 音乐转 MP3
 
-一款本地运行的 Windows 桌面音频转换工具，支持 NCM、部分 QQ 音乐加密音频，以及 FLAC、WAV、M4A、OGG 转 MP3。界面使用 Python / Tkinter 编写，发布版内置 FFmpeg，无需单独安装 Python 或 FFmpeg。
+一款本地运行的 Windows 桌面音频转换工具，支持 NCM、QQ 音乐加密音频，以及 FLAC、WAV、M4A、OGG 转 MP3。界面使用 Python / Tkinter 编写，发布版内置 FFmpeg，无需单独安装 Python 或 FFmpeg。
 
 **[下载 Windows 可执行文件](https://github.com/loushurui93-art/ncm-to-mp3/releases/latest)** · **[使用指南](#使用指南)** · **[从源码运行](#从源码运行)**
 
 ## 功能特点
 
 - 支持拖放、批量添加文件和扫描文件夹。
-- 全程在本机转换，不上传音频或密钥。
+- MusicEx 类型的 `.mgg`、`.mflac` 默认自动读取本机 QQ 音乐登录状态并获取 EKey，无需手动填写密钥。
+- 音频在本机解密和转码，不上传音频文件；自动取钥仅连接 QQ 音乐官方接口。
 - 需要转码时输出 320 kbps MP3。
 - 加密文件内部已经是 MP3 时直接提取音频流，不重新编码。
 - NCM 转换可保留标题、艺术家、专辑和封面信息。
@@ -16,17 +17,18 @@
 
 ## 支持格式
 
-| 类型 | 扩展名 | 密钥要求 |
+| 类型 | 扩展名 | 密钥获取方式 |
 | --- | --- | --- |
 | 网易云音乐加密音频 | `.ncm` | 通常可直接从文件恢复密钥 |
 | 普通音频 | `.flac`、`.wav`、`.m4a`、`.ogg` | 不需要密钥 |
-| QQ 音乐旧版加密音频 | `.qmc0`、`.qmc2`、`.qmc3`、`.qmcflac`、`.qmcogg`、`.tkm` 等 | 内嵌密钥的变体可直接转换 |
-| QQ 音乐新版加密音频 | `.mflac`、`.mflac0`、`.mgg`、`.mgg1`、`.mggl` 等 | 取决于封装类型，见下文 |
+| QQ 音乐旧版加密音频 | `.qmc0`、`.qmc2`、`.qmc3`、`.qmcflac`、`.qmcogg`、`.tkm` 等 | 固定密钥或内嵌密钥可自动处理 |
+| QQ 音乐 MusicEx 加密音频 | `.mgg`、`.mflac`、`.mmp4`、`.mgg0`、`.mflac0` 等 | 默认通过本机 QQ 音乐登录状态自动取钥 |
+| QQ 音乐 STag 加密音频 | 扩展名取决于下载版本 | 暂不支持自动取钥，命令行仍可指定 EKey 或密钥库 |
 
 完整的 QQ 音乐扩展名列表见 [`qmc_decoder.py`](qmc_decoder.py)。
 
 > [!IMPORTANT]
-> **并非所有 QQ 音乐文件都能无密钥转换。** QTag、PcV1Legacy 等文件通常包含可自动提取的密钥；STag、MusicEx 文件通常不包含密钥，必须由用户提供自己对应歌曲的 EKey，或安卓 QQ 音乐的 `player_process_db` 密钥库。仅凭缺少密钥的加密文件本身，无法保证完成解密。
+> **“自动取钥”不等于“真正不需要密钥”，也不等于绕过会员权限。** MusicEx 文件本身不包含 EKey，软件会使用当前电脑上的 QQ 音乐登录状态，向 QQ 音乐官方 `GetEVkey` 接口请求匹配密钥。因此需要联网、登录桌面版 QQ 音乐，并且当前账号必须有权访问对应歌曲资源。软件不包含 Sunwoo 的闭源 KQD 密钥服务，也不能保证转换所有会员加密文件。
 
 > [!NOTE]
 > **320 kbps 不等于无损。** FLAC、WAV 转 MP3 会丢失部分音频信息；M4A、OGG、MGG 等有损音频再次编码也可能进一步损失音质。只有源音频已经是 MP3、程序直接提取音频流时，才不会发生重新编码带来的损失。
@@ -48,27 +50,30 @@
 3. 点击“开始转换”。
 4. 转换完成后点击“打开输出目录”查看 MP3 文件。
 
-普通 FLAC、WAV、M4A、OGG 和内嵌密钥的 NCM、QMC 文件不需要进行密钥设置。
+普通 FLAC、WAV、M4A、OGG 和内嵌密钥的 NCM、QMC 文件不需要登录 QQ 音乐。
 
-### 3. 转换缺少内嵌密钥的 QQ 音乐文件
+### 3. 自动转换 MusicEx QQ 音乐文件
 
-如果文件属于 STag 或 MusicEx 类型：
+1. 启动桌面版 QQ 音乐并登录，确认当前账号可以播放或下载对应歌曲资源。
+2. 保持本工具与 QQ 音乐以相同权限运行。例如 QQ 音乐使用管理员权限时，本工具也需使用管理员权限。
+3. 直接添加 `.mgg` 或 `.mflac` 文件并开始转换，无需打开密钥设置或填写 EKey。
+4. 软件自动读取登录状态、获取匹配 EKey，然后在本机解密并转成 MP3。
 
-1. 点击主界面的“QQ 密钥设置”。
-2. 填写该歌曲、该音质资源对应的 **EKey**；或者选择安卓 QQ 音乐中的 **`player_process_db`** 文件。
-3. 返回主界面开始转换。
-
-EKey 与具体歌曲资源对应，并不通用。密钥库中通常需要有目标歌曲的记录；如果转换失败，请确认密钥与文件匹配。密钥仅在本次本地转换中使用，软件不会上传。
+自动取钥时，软件会向 QQ 音乐官方接口发送账号标识、短期登录凭据、歌曲 MID 和资源文件名；不会上传音频内容。凭据仅保存在当前进程内存中，不写入配置或转换历史。
 
 ### 4. 常见问题
 
-#### 提示“文件没有内嵌密钥”
+#### 提示“未找到可用的 QQ 音乐登录状态”
 
-这是文件封装方式的限制，不是普通 FLAC 或 NCM 的转换问题。请提供匹配的 EKey 或密钥库；删除密钥输入界面并不能让文件免密钥解密。
+请启动并登录桌面版 QQ 音乐后重试。如果 QQ 音乐以管理员身份运行，本工具也需要相同权限。QQ 音乐更新后内部存储格式可能变化，可尝试重新登录。
+
+#### 提示“当前账号没有此歌曲资源的访问权限”
+
+QQ 音乐官方接口拒绝了当前资源的取钥请求。请确认会员、单曲购买或地区访问权限；删除密钥输入界面并不能绕过这些限制。
 
 #### 提示“无法识别音频格式”或“MP3 转码失败”
 
-源文件可能损坏、未完整下载，或使用了当前版本尚未支持的新封装。请保留原始文件，并在 Issues 中提供文件扩展名、客户端版本和完整错误信息。
+源文件可能损坏、未完整下载，或使用了当前版本尚未支持的新封装。请保留原始文件，并在 Issues 中提供文件扩展名、客户端版本和完整错误信息。不要公开个人 EKey、登录令牌或账号信息。
 
 #### 输出目录里出现带编号的文件
 
@@ -94,13 +99,19 @@ py -3.13 -m venv .venv
 .\.venv\Scripts\python ncm_converter.py "歌曲.ncm" "专辑.flac" --output-dir "MP3输出"
 ```
 
-QQ 音乐文件使用单曲 EKey：
+QQ 音乐 MusicEx 文件默认自动取钥：
+
+```powershell
+.\.venv\Scripts\python ncm_converter.py "歌曲.mgg" --output-dir "MP3输出"
+```
+
+命令行仍保留手动后备方式。使用单曲 EKey：
 
 ```powershell
 .\.venv\Scripts\python ncm_converter.py "歌曲.mgg" --ekey "你的EKey" --output-dir "MP3输出"
 ```
 
-QQ 音乐文件使用密钥库：
+使用安卓 QQ 音乐密钥库：
 
 ```powershell
 .\.venv\Scripts\python ncm_converter.py "歌曲.mgg" --ekey-db "player_process_db" --output-dir "MP3输出"
@@ -116,18 +127,20 @@ QQ 音乐文件使用密钥库：
 .\.venv\Scripts\python build.py
 ```
 
-`build.py` 使用 PyInstaller 构建单文件程序，并内置 FFmpeg、图标和 QMC 第三方许可证。输出文件为项目根目录下的 `NCM转MP3.exe`，中间文件位于 `.build`。
+`build.py` 使用 PyInstaller 构建单文件程序，并内置 FFmpeg、图标和第三方许可证。输出文件为项目根目录下的 `NCM转MP3.exe`，中间文件位于 `.build`。
 
 ## 项目结构
 
 ```text
-app.py             桌面界面、拖放、批量任务和密钥设置
-ncm_converter.py   NCM、普通音频转换及统一命令行入口
-qmc_decoder.py     QMC v1/v2 封装解析和解密
-build.py           PyInstaller 打包脚本
-app.ico            应用图标
-requirements.txt   固定版本的 Python 依赖
-QMC_LICENSE.txt    QMC 解码实现的第三方许可证
+app.py              桌面界面、拖放和批量任务
+ncm_converter.py    NCM、QQ 音乐和普通音频转换及统一命令行入口
+qmc_decoder.py      QMC v1/v2 封装解析和解密
+qq_ekey.py          本机 QQ 音乐登录状态读取和官方接口自动取钥
+build.py            PyInstaller 打包脚本
+app.ico             应用图标
+requirements.txt    固定版本的 Python 依赖
+QMC_LICENSE.txt     QMC 解码实现的第三方许可证
+QMUNLOCK_LICENSE.txt 自动取钥实现的第三方许可证
 ```
 
 ## 参与贡献
@@ -138,6 +151,6 @@ QMC_LICENSE.txt    QMC 解码实现的第三方许可证
 
 本项目主代码以 [MIT License](LICENSE) 发布。
 
-QMC 解码实现适配自 [Afle520/music-geshizhuanhuan](https://github.com/Afle520/music-geshizhuanhuan)，其 MIT 许可证保留在 [`QMC_LICENSE.txt`](QMC_LICENSE.txt)。项目还使用了 FFmpeg、PyCryptodome、Mutagen、imageio-ffmpeg、tkinterdnd2、PyInstaller 和 Pillow，感谢这些开源项目及其维护者。
+QMC 解码实现适配自 [Afle520/music-geshizhuanhuan](https://github.com/Afle520/music-geshizhuanhuan)，其 MIT 许可证保留在 [`QMC_LICENSE.txt`](QMC_LICENSE.txt)。自动取钥流程适配自 [mary20050520/qmunlock](https://github.com/mary20050520/qmunlock)，其 MIT 许可证保留在 [`QMUNLOCK_LICENSE.txt`](QMUNLOCK_LICENSE.txt)。项目还使用了 FFmpeg、PyCryptodome、Mutagen、imageio-ffmpeg、tkinterdnd2、PyInstaller 和 Pillow，感谢这些开源项目及其维护者。
 
 请仅转换你有权访问和使用的音频文件，并遵守所在地区的法律及音乐平台服务条款。

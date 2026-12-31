@@ -376,7 +376,7 @@ def make_qmc2_stream(master_key):
     return MapStream(master_key) if len(master_key) <= 300 else Rc4Stream(master_key)
 
 
-def decrypt_qmc(path, ekey=None, ekey_db=None):
+def decrypt_qmc(path, ekey=None, ekey_db=None, ekey_fetcher=None):
     path = Path(path)
     data = path.read_bytes()
     if not data:
@@ -403,10 +403,14 @@ def decrypt_qmc(path, ekey=None, ekey_db=None):
         selected_ekey = lookup_ekey(
             ekey_db, path.name, footer.mid, footer.media_filename, footer.resource_id
         )
+    if not selected_ekey and ekey_fetcher and footer.kind == "MusicEx":
+        filename = footer.media_filename or ""
+        if not Path(filename).suffix:
+            filename += path.suffix.lower()
+        selected_ekey = ekey_fetcher.fetch(footer.mid, filename)
     if not selected_ekey:
         raise QmcKeyError(
-            f"{footer.kind} 文件没有内嵌密钥。请点击“QQ 密钥设置”，提供该歌曲的 EKey "
-            "或安卓 QQ 音乐 player_process_db 密钥库。"
+            f"{footer.kind} 文件没有内嵌密钥，且当前封装不支持自动取钥。"
         )
     try:
         master_key = derive_master_key(selected_ekey.encode("latin-1").strip())

@@ -362,18 +362,24 @@ def convert_audio(source, output_dir):
                 pass
 
 
-def convert_qmc(source, output_dir, ekey=None, ekey_db=None):
+def convert_qmc(source, output_dir, ekey=None, ekey_db=None, ekey_fetcher=None):
     source = Path(source).expanduser().resolve()
     output_dir = Path(output_dir).expanduser().resolve()
     if not source.is_file():
         raise NcmError("文件不存在")
     if source.suffix.lower() not in QQ_EXTENSIONS:
         raise NcmError("不是支持的 QQ 音乐加密格式")
+    if ekey_fetcher is None:
+        from qq_ekey import EKeyFetcher
+
+        ekey_fetcher = EKeyFetcher()
     output_dir.mkdir(parents=True, exist_ok=True)
     payload_path = None
     mp3_temp_path = None
     try:
-        payload, container, _source_kind = decrypt_qmc(source, ekey=ekey, ekey_db=ekey_db)
+        payload, container, _source_kind = decrypt_qmc(
+            source, ekey=ekey, ekey_db=ekey_db, ekey_fetcher=ekey_fetcher
+        )
         payload_path = output_dir / f".{uuid.uuid4().hex}.{container}"
         payload_path.write_bytes(payload)
         expected_duration = _media_duration(payload_path)
@@ -400,14 +406,16 @@ def convert_qmc(source, output_dir, ekey=None, ekey_db=None):
                     pass
 
 
-def convert_to_mp3(source, output_dir, ekey=None, ekey_db=None):
+def convert_to_mp3(source, output_dir, ekey=None, ekey_db=None, ekey_fetcher=None):
     extension = Path(source).suffix.lower()
     if extension == ".ncm":
         return convert_ncm(source, output_dir)
     if extension in GENERAL_AUDIO_EXTENSIONS:
         return convert_audio(source, output_dir)
     if extension in QQ_EXTENSIONS:
-        return convert_qmc(source, output_dir, ekey=ekey, ekey_db=ekey_db)
+        return convert_qmc(
+            source, output_dir, ekey=ekey, ekey_db=ekey_db, ekey_fetcher=ekey_fetcher
+        )
     supported = "、".join(sorted(GENERAL_AUDIO_EXTENSIONS | {".ncm"} | QQ_EXTENSIONS))
     raise NcmError(f"不支持的文件类型：{extension or '无扩展名'}。支持：{supported}")
 
@@ -419,6 +427,11 @@ def main():
     parser.add_argument("--ekey", help="QQ 音乐单曲 EKey")
     parser.add_argument("--ekey-db", type=Path, help="QQ 音乐 player_process_db 密钥库")
     arguments = parser.parse_args()
+    ekey_fetcher = None
+    if any(source.suffix.lower() in QQ_EXTENSIONS for source in arguments.files):
+        from qq_ekey import EKeyFetcher
+
+        ekey_fetcher = EKeyFetcher()
     failed = False
     for source in arguments.files:
         try:
@@ -427,6 +440,7 @@ def main():
                 arguments.output_dir,
                 ekey=arguments.ekey,
                 ekey_db=arguments.ekey_db,
+                ekey_fetcher=ekey_fetcher,
             )
             print(json.dumps({"status": "converted", "input": str(source), **asdict(result)}, ensure_ascii=False))
         except Exception as exc:

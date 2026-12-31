@@ -21,6 +21,7 @@ PyInstaller.__main__.run(
         f"--add-binary={imageio_ffmpeg.get_ffmpeg_exe()}{os.pathsep}.",
         f"--add-data={ROOT / 'app.ico'}{os.pathsep}.",
         f"--add-data={ROOT / 'QMC_LICENSE.txt'}{os.pathsep}.",
+        f"--add-data={ROOT / 'QMUNLOCK_LICENSE.txt'}{os.pathsep}.",
         "--collect-all=tkinterdnd2",
         "--hidden-import=Crypto.Cipher.AES",
         "--hidden-import=mutagen.mp3",
