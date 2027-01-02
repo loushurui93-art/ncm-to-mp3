@@ -376,7 +376,7 @@ def make_qmc2_stream(master_key):
     return MapStream(master_key) if len(master_key) <= 300 else Rc4Stream(master_key)
 
 
-def decrypt_qmc(path, ekey=None, ekey_db=None, ekey_fetcher=None):
+def decrypt_qmc(path, ekey=None, ekey_db=None, ekey_fetcher=None, key_store=None):
     path = Path(path)
     data = path.read_bytes()
     if not data:
@@ -399,10 +399,14 @@ def decrypt_qmc(path, ekey=None, ekey_db=None, ekey_fetcher=None):
             return payload, sniff_container(payload[:64]), "qmc-v1"
         raise QmcError("未找到有效的 QMC 尾部信息，文件可能损坏或使用了新加密方式")
     selected_ekey = footer.ekey or (ekey.strip() if ekey else None)
+    selected_from_store = False
     if not selected_ekey and ekey_db:
         selected_ekey = lookup_ekey(
             ekey_db, path.name, footer.mid, footer.media_filename, footer.resource_id
         )
+    if not selected_ekey and key_store:
+        selected_ekey = key_store.lookup(path)
+        selected_from_store = bool(selected_ekey)
     if not selected_ekey and ekey_fetcher and footer.kind == "MusicEx":
         filename = footer.media_filename or ""
         if not Path(filename).suffix:
@@ -420,4 +424,11 @@ def decrypt_qmc(path, ekey=None, ekey_db=None, ekey_fetcher=None):
     container = sniff_container(payload[:64])
     if container == "bin":
         raise QmcError("解密后不是可识别的音频，EKey 可能不匹配或文件已损坏")
+    if key_store and not footer.ekey and not selected_from_store:
+        key_store.save(
+            path,
+            selected_ekey,
+            mid=footer.mid,
+            media_filename=footer.media_filename,
+        )
     return payload, container, f"qmc-v2:{footer.kind}"

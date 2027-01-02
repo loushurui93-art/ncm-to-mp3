@@ -3,6 +3,7 @@ import base64
 import binascii
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,8 +13,9 @@ from pathlib import Path
 
 from Crypto.Cipher import AES
 from Crypto.Util.Padding import unpad
+from mutagen.flac import Picture
 from mutagen.id3 import APIC, ID3, ID3NoHeaderError, TALB, TIT2, TPE1
-from mutagen.mp3 import MP3
+from mutagen.wave import WAVE
 import mutagen
 
 from qmc_decoder import QQ_EXTENSIONS, decrypt_qmc
@@ -23,6 +25,7 @@ META_KEY = b"#14ljk_!\\]&0U<'("
 METADATA_PREFIX = b"163 key(Don't modify):"
 GENERAL_AUDIO_EXTENSIONS = {".flac", ".wav", ".m4a", ".ogg"}
 SUPPORTED_EXTENSIONS = {".ncm"} | GENERAL_AUDIO_EXTENSIONS | QQ_EXTENSIONS
+OUTPUT_FORMATS = ("mp3", "flac", "ogg", "wav")
 
 
 class NcmError(Exception):
@@ -35,6 +38,7 @@ class ConversionResult:
     duration: float
     bitrate: int
     transcoded: bool
+    output_format: str = "mp3"
 
 
 def _read_exact(stream, length, label):
@@ -172,10 +176,24 @@ def _find_ffmpeg():
         return shutil.which("ffmpeg")
 
 
-def _transcode(source, destination):
+def _normalize_output_format(output_format):
+    normalized = str(output_format).lower().lstrip(".")
+    if normalized not in OUTPUT_FORMATS:
+        raise NcmError(f"不支持的输出格式：{output_format}。支持 MP3、FLAC、OGG、WAV")
+    return normalized
+
+
+def _transcode(source, destination, output_format="mp3"):
+    output_format = _normalize_output_format(output_format)
     ffmpeg = _find_ffmpeg()
     if not ffmpeg:
         raise NcmError("该文件需要转码，但程序中未找到 FFmpeg")
+    codec_options = {
+        "mp3": ["-codec:a", "libmp3lame", "-b:a", "320k"],
+        "flac": ["-codec:a", "flac", "-compression_level", "8"],
+        "ogg": ["-codec:a", "libvorbis", "-q:a", "8"],
+        "wav": ["-codec:a", "pcm_s24le"],
+    }
     startup_info = None
     creation_flags = 0
     if os.name == "nt":
@@ -196,12 +214,9 @@ def _transcode(source, destination):
             "-map_metadata",
             "0",
             "-vn",
-            "-codec:a",
-            "libmp3lame",
-            "-b:a",
-            "320k",
+            *codec_options[output_format],
             "-f",
-            "mp3",
+            output_format,
             str(destination),
         ],
         stdout=subprocess.PIPE,
@@ -211,53 +226,89 @@ def _transcode(source, destination):
     )
     if result.returncode:
         message = result.stderr.decode("utf-8", errors="replace").strip()
-        raise NcmError(f"MP3 转码失败：{message or '未知错误'}")
+        raise NcmError(f"{output_format.upper()} 转码失败：{message or '未知错误'}")
 
 
 def _valid_text(value):
     return isinstance(value, str) and bool(value.strip()) and "�" not in value
 
 
-def _apply_tags(path, metadata, cover):
-    try:
-        tags = ID3(path)
-    except ID3NoHeaderError:
-        tags = ID3()
-    changed = False
-    fields = (
-        ("musicName", TIT2),
-        ("album", TALB),
-    )
-    for key, frame_type in fields:
-        value = metadata.get(key)
+def _apply_tags(path, metadata, cover, output_format="mp3"):
+    output_format = _normalize_output_format(output_format)
+    values = {}
+    for source_key, target_key in (("musicName", "title"), ("album", "album")):
+        value = metadata.get(source_key)
         if _valid_text(value):
-            tags.delall(frame_type.__name__)
-            tags.add(frame_type(encoding=3, text=value))
-            changed = True
+            values[target_key] = value
     artists = metadata.get("artist")
     if isinstance(artists, list):
         names = [item[0] for item in artists if isinstance(item, list) and item and _valid_text(item[0])]
         if names:
-            tags.delall("TPE1")
-            tags.add(TPE1(encoding=3, text="/".join(names)))
+            values["artist"] = "/".join(names)
+
+    if output_format in {"mp3", "wav"}:
+        wave = WAVE(path) if output_format == "wav" else None
+        if wave is not None:
+            if wave.tags is None:
+                wave.add_tags()
+            tags = wave.tags
+        else:
+            try:
+                tags = ID3(path)
+            except ID3NoHeaderError:
+                tags = ID3()
+        frames = {"title": TIT2, "album": TALB, "artist": TPE1}
+        changed = False
+        for key, value in values.items():
+            frame_type = frames[key]
+            tags.delall(frame_type.__name__)
+            tags.add(frame_type(encoding=3, text=value))
             changed = True
+        if cover:
+            mime = "image/png" if cover.startswith(b"\x89PNG") else "image/jpeg"
+            tags.delall("APIC")
+            tags.add(APIC(encoding=3, mime=mime, type=3, desc="Cover", data=cover))
+            changed = True
+        if changed:
+            if wave is not None:
+                wave.save()
+            else:
+                tags.save(path, v2_version=3)
+        return
+
+    audio = mutagen.File(path)
+    if audio is None:
+        raise NcmError(f"无法写入 {output_format.upper()} 标签")
+    changed = False
+    for key, value in values.items():
+        audio[key] = [value]
+        changed = True
     if cover:
-        mime = "image/png" if cover.startswith(b"\x89PNG") else "image/jpeg"
-        tags.delall("APIC")
-        tags.add(APIC(encoding=3, mime=mime, type=3, desc="Cover", data=cover))
+        picture = Picture()
+        picture.type = 3
+        picture.mime = "image/png" if cover.startswith(b"\x89PNG") else "image/jpeg"
+        picture.desc = "Cover"
+        picture.data = cover
+        if output_format == "flac":
+            audio.clear_pictures()
+            audio.add_picture(picture)
+        else:
+            audio["metadata_block_picture"] = [base64.b64encode(picture.write()).decode("ascii")]
         changed = True
     if changed:
-        tags.save(path, v2_version=3)
+        audio.save()
 
 
-def _validate_mp3(path, metadata):
+def _validate_audio(path, metadata):
     try:
-        audio = MP3(path)
+        audio = mutagen.File(path)
+        if audio is None or not hasattr(audio, "info"):
+            raise ValueError("无法识别音频")
+        duration = float(audio.info.length)
     except Exception as exc:
-        raise NcmError("生成的 MP3 无法读取，源文件可能已损坏") from exc
-    duration = float(audio.info.length)
+        raise NcmError("生成的音频无法读取，源文件可能已损坏") from exc
     if duration <= 0:
-        raise NcmError("生成的 MP3 时长无效")
+        raise NcmError("生成的音频时长无效")
     expected = metadata.get("duration")
     try:
         expected_seconds = float(expected) / 1000
@@ -267,20 +318,23 @@ def _validate_mp3(path, metadata):
         raise NcmError(
             f"音频不完整：实际 {duration:.1f} 秒，记录为 {expected_seconds:.1f} 秒"
         )
-    return duration, int(round(audio.info.bitrate / 1000))
+    bitrate = int(round(getattr(audio.info, "bitrate", 0) / 1000))
+    return duration, bitrate
 
 
-def _unique_destination(output_dir, source):
+def _unique_destination(output_dir, source, output_format="mp3"):
+    output_format = _normalize_output_format(output_format)
     base = source.stem
-    candidate = output_dir / f"{base}.mp3"
+    candidate = output_dir / f"{base}.{output_format}"
     index = 1
     while candidate.exists():
-        candidate = output_dir / f"{base} ({index}).mp3"
+        candidate = output_dir / f"{base} ({index}).{output_format}"
         index += 1
     return candidate
 
 
-def convert_ncm(source, output_dir):
+def convert_ncm(source, output_dir, output_format="mp3"):
+    output_format = _normalize_output_format(output_format)
     source = Path(source).expanduser().resolve()
     output_dir = Path(output_dir).expanduser().resolve()
     if not source.is_file():
@@ -288,10 +342,8 @@ def convert_ncm(source, output_dir):
     if source.suffix.lower() != ".ncm":
         raise NcmError("请选择 .ncm 文件")
     output_dir.mkdir(parents=True, exist_ok=True)
-    destination = _unique_destination(output_dir, source)
     payload_path = None
-    mp3_temp_path = None
-    final_path = None
+    audio_temp_path = None
     try:
         with source.open("rb") as stream:
             key, metadata, cover = _parse_header(stream, source.stat().st_size)
@@ -301,24 +353,22 @@ def convert_ncm(source, output_dir):
                 payload_path = Path(payload.name)
                 _decrypt_audio(stream, payload, key)
         payload_type = _detect_audio(payload_path)
-        if payload_type == ".mp3":
-            mp3_temp_path = payload_path
+        if payload_type == f".{output_format}":
+            audio_temp_path = payload_path
             payload_path = None
             transcoded = False
         else:
-            mp3_temp_path = output_dir / f".{uuid.uuid4().hex}.mp3"
-            _transcode(payload_path, mp3_temp_path)
+            audio_temp_path = output_dir / f".{uuid.uuid4().hex}.{output_format}"
+            _transcode(payload_path, audio_temp_path, output_format)
             transcoded = True
-        _apply_tags(mp3_temp_path, metadata, cover)
-        duration, bitrate = _validate_mp3(mp3_temp_path, metadata)
-        final_path = _unique_destination(output_dir, source)
-        if final_path != destination:
-            destination = final_path
-        os.replace(mp3_temp_path, destination)
-        mp3_temp_path = None
-        return ConversionResult(str(destination), duration, bitrate, transcoded)
+        _apply_tags(audio_temp_path, metadata, cover, output_format)
+        duration, bitrate = _validate_audio(audio_temp_path, metadata)
+        destination = _unique_destination(output_dir, source, output_format)
+        os.replace(audio_temp_path, destination)
+        audio_temp_path = None
+        return ConversionResult(str(destination), duration, bitrate, transcoded, output_format)
     finally:
-        for temporary in (payload_path, mp3_temp_path):
+        for temporary in (payload_path, audio_temp_path):
             if temporary and Path(temporary).exists():
                 try:
                     Path(temporary).unlink()
@@ -336,7 +386,8 @@ def _media_duration(path):
     return 0.0
 
 
-def convert_audio(source, output_dir):
+def convert_audio(source, output_dir, output_format="mp3"):
+    output_format = _normalize_output_format(output_format)
     source = Path(source).expanduser().resolve()
     output_dir = Path(output_dir).expanduser().resolve()
     if not source.is_file():
@@ -345,15 +396,19 @@ def convert_audio(source, output_dir):
         raise NcmError("请选择 FLAC、WAV、M4A 或 OGG 音频")
     output_dir.mkdir(parents=True, exist_ok=True)
     expected_duration = _media_duration(source)
-    temporary = output_dir / f".{uuid.uuid4().hex}.mp3"
+    temporary = output_dir / f".{uuid.uuid4().hex}.{output_format}"
     try:
-        _transcode(source, temporary)
+        transcoded = source.suffix.lower() != f".{output_format}"
+        if transcoded:
+            _transcode(source, temporary, output_format)
+        else:
+            shutil.copyfile(source, temporary)
         metadata = {"duration": expected_duration * 1000} if expected_duration else {}
-        duration, bitrate = _validate_mp3(temporary, metadata)
-        destination = _unique_destination(output_dir, source)
+        duration, bitrate = _validate_audio(temporary, metadata)
+        destination = _unique_destination(output_dir, source, output_format)
         os.replace(temporary, destination)
         temporary = None
-        return ConversionResult(str(destination), duration, bitrate, True)
+        return ConversionResult(str(destination), duration, bitrate, transcoded, output_format)
     finally:
         if temporary and temporary.exists():
             try:
@@ -362,43 +417,55 @@ def convert_audio(source, output_dir):
                 pass
 
 
-def convert_qmc(source, output_dir, ekey=None, ekey_db=None, ekey_fetcher=None):
+def convert_qmc(
+    source, output_dir, ekey=None, ekey_db=None, ekey_fetcher=None, key_store=None,
+    output_format="mp3",
+):
+    output_format = _normalize_output_format(output_format)
     source = Path(source).expanduser().resolve()
     output_dir = Path(output_dir).expanduser().resolve()
     if not source.is_file():
         raise NcmError("文件不存在")
     if source.suffix.lower() not in QQ_EXTENSIONS:
         raise NcmError("不是支持的 QQ 音乐加密格式")
+    if key_store is None:
+        from key_store import LocalKeyStore
+
+        key_store = LocalKeyStore()
     if ekey_fetcher is None:
         from qq_ekey import EKeyFetcher
 
         ekey_fetcher = EKeyFetcher()
     output_dir.mkdir(parents=True, exist_ok=True)
     payload_path = None
-    mp3_temp_path = None
+    audio_temp_path = None
     try:
         payload, container, _source_kind = decrypt_qmc(
-            source, ekey=ekey, ekey_db=ekey_db, ekey_fetcher=ekey_fetcher
+            source,
+            ekey=ekey,
+            ekey_db=ekey_db,
+            ekey_fetcher=ekey_fetcher,
+            key_store=key_store,
         )
         payload_path = output_dir / f".{uuid.uuid4().hex}.{container}"
         payload_path.write_bytes(payload)
         expected_duration = _media_duration(payload_path)
-        if container == "mp3":
-            mp3_temp_path = payload_path
+        if container == output_format:
+            audio_temp_path = payload_path
             payload_path = None
             transcoded = False
         else:
-            mp3_temp_path = output_dir / f".{uuid.uuid4().hex}.mp3"
-            _transcode(payload_path, mp3_temp_path)
+            audio_temp_path = output_dir / f".{uuid.uuid4().hex}.{output_format}"
+            _transcode(payload_path, audio_temp_path, output_format)
             transcoded = True
         metadata = {"duration": expected_duration * 1000} if expected_duration else {}
-        duration, bitrate = _validate_mp3(mp3_temp_path, metadata)
-        destination = _unique_destination(output_dir, source)
-        os.replace(mp3_temp_path, destination)
-        mp3_temp_path = None
-        return ConversionResult(str(destination), duration, bitrate, transcoded)
+        duration, bitrate = _validate_audio(audio_temp_path, metadata)
+        destination = _unique_destination(output_dir, source, output_format)
+        os.replace(audio_temp_path, destination)
+        audio_temp_path = None
+        return ConversionResult(str(destination), duration, bitrate, transcoded, output_format)
     finally:
-        for temporary in (payload_path, mp3_temp_path):
+        for temporary in (payload_path, audio_temp_path):
             if temporary and temporary.exists():
                 try:
                     temporary.unlink()
@@ -406,27 +473,62 @@ def convert_qmc(source, output_dir, ekey=None, ekey_db=None, ekey_fetcher=None):
                     pass
 
 
-def convert_to_mp3(source, output_dir, ekey=None, ekey_db=None, ekey_fetcher=None):
+def convert_to_audio(
+    source, output_dir, output_format="mp3", ekey=None, ekey_db=None, ekey_fetcher=None,
+    key_store=None,
+):
+    output_format = _normalize_output_format(output_format)
     extension = Path(source).suffix.lower()
     if extension == ".ncm":
-        return convert_ncm(source, output_dir)
+        return convert_ncm(source, output_dir, output_format)
     if extension in GENERAL_AUDIO_EXTENSIONS:
-        return convert_audio(source, output_dir)
+        return convert_audio(source, output_dir, output_format)
     if extension in QQ_EXTENSIONS:
         return convert_qmc(
-            source, output_dir, ekey=ekey, ekey_db=ekey_db, ekey_fetcher=ekey_fetcher
+            source,
+            output_dir,
+            ekey=ekey,
+            ekey_db=ekey_db,
+            ekey_fetcher=ekey_fetcher,
+            key_store=key_store,
+            output_format=output_format,
         )
     supported = "、".join(sorted(GENERAL_AUDIO_EXTENSIONS | {".ncm"} | QQ_EXTENSIONS))
     raise NcmError(f"不支持的文件类型：{extension or '无扩展名'}。支持：{supported}")
 
 
+def convert_to_mp3(source, output_dir, ekey=None, ekey_db=None, ekey_fetcher=None, key_store=None):
+    return convert_to_audio(
+        source,
+        output_dir,
+        ekey=ekey,
+        ekey_db=ekey_db,
+        ekey_fetcher=ekey_fetcher,
+        key_store=key_store,
+    )
+
+
 def main():
-    parser = argparse.ArgumentParser(description="将 NCM、QQ 音乐加密音频及常见音频转换为 MP3")
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+    parser = argparse.ArgumentParser(description="将 NCM、QQ 音乐加密音频及常见音频转换为 MP3、FLAC、OGG 或 WAV")
     parser.add_argument("files", nargs="+", type=Path)
-    parser.add_argument("--output-dir", type=Path, default=Path.cwd() / "MP3输出")
+    parser.add_argument("--output-dir", type=Path, default=Path.cwd() / "音频输出")
+    parser.add_argument("--format", dest="output_format", choices=OUTPUT_FORMATS, default="mp3", help="输出格式，默认 mp3")
     parser.add_argument("--ekey", help="QQ 音乐单曲 EKey")
     parser.add_argument("--ekey-db", type=Path, help="QQ 音乐 player_process_db 密钥库")
+    parser.add_argument("--key-store", type=Path, help="指定本地密钥库文件")
+    parser.add_argument("--no-key-store", action="store_true", help="禁用本地密钥库读取和保存")
     arguments = parser.parse_args()
+    if arguments.key_store and arguments.no_key_store:
+        parser.error("--key-store 不能与 --no-key-store 同时使用")
+    if arguments.no_key_store:
+        key_store = False
+    else:
+        from key_store import LocalKeyStore
+
+        key_store = LocalKeyStore(arguments.key_store)
     ekey_fetcher = None
     if any(source.suffix.lower() in QQ_EXTENSIONS for source in arguments.files):
         from qq_ekey import EKeyFetcher
@@ -435,12 +537,14 @@ def main():
     failed = False
     for source in arguments.files:
         try:
-            result = convert_to_mp3(
+            result = convert_to_audio(
                 source,
                 arguments.output_dir,
+                output_format=arguments.output_format,
                 ekey=arguments.ekey,
                 ekey_db=arguments.ekey_db,
                 ekey_fetcher=ekey_fetcher,
+                key_store=key_store,
             )
             print(json.dumps({"status": "converted", "input": str(source), **asdict(result)}, ensure_ascii=False))
         except Exception as exc:

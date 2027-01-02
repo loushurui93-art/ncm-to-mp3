@@ -9,7 +9,8 @@ from tkinter import filedialog, font, messagebox, ttk
 
 from tkinterdnd2 import DND_FILES, TkinterDnD
 
-from ncm_converter import SUPPORTED_EXTENSIONS, convert_to_mp3
+from key_store import KeyStoreError, LocalKeyStore
+from ncm_converter import OUTPUT_FORMATS, SUPPORTED_EXTENSIONS, convert_to_audio
 
 BG = "#101614"
 PANEL = "#17201D"
@@ -30,7 +31,7 @@ def resource_path(name):
 class ConverterApp(TkinterDnD.Tk):
     def __init__(self):
         super().__init__()
-        self.title("声纹 · 音乐转 MP3")
+        self.title("声纹 · 音频格式转换")
         self.geometry("920x680")
         self.minsize(800, 610)
         self.configure(bg=BG)
@@ -39,7 +40,9 @@ class ConverterApp(TkinterDnD.Tk):
         self.details = {}
         self.running = False
         self.next_id = 1
-        self.output_dir = tk.StringVar(value=str(Path.home() / "Music" / "MP3输出"))
+        self.output_dir = tk.StringVar(value=str(Path.home() / "Music" / "音频输出"))
+        self.output_format = tk.StringVar(value="MP3")
+        self.key_store = LocalKeyStore()
         self.status_text = tk.StringVar(value="添加音乐即可转换，QQ 加密文件将自动获取密钥")
         self.progress_text = tk.StringVar(value="等待任务")
         self._set_icon()
@@ -137,6 +140,22 @@ class ConverterApp(TkinterDnD.Tk):
             padding=9,
         )
         style.configure(
+            "TCombobox",
+            fieldbackground=PANEL,
+            background=PANEL_ALT,
+            foreground=TEXT,
+            arrowcolor=TEXT,
+            bordercolor=BORDER,
+            lightcolor=BORDER,
+            darkcolor=BORDER,
+            padding=7,
+        )
+        style.map(
+            "TCombobox",
+            fieldbackground=[("readonly", PANEL), ("disabled", "#19211E")],
+            foreground=[("readonly", TEXT), ("disabled", "#65756E")],
+        )
+        style.configure(
             "Mint.Horizontal.TProgressbar",
             troughcolor=PANEL_ALT,
             background=ACCENT,
@@ -164,7 +183,7 @@ class ConverterApp(TkinterDnD.Tk):
         ).pack(anchor="w")
         tk.Label(
             brand,
-            text="NCM / QMC / AUDIO  →  MP3",
+            text="NCM / QMC / AUDIO  →  MP3 / FLAC / OGG / WAV",
             bg=BG,
             fg=MUTED,
             font=("Segoe UI", 9),
@@ -236,8 +255,8 @@ class ConverterApp(TkinterDnD.Tk):
         self.tree = ttk.Treeview(list_frame, columns=("name", "status"), show="headings")
         self.tree.heading("name", text="  文件")
         self.tree.heading("status", text="状态")
-        self.tree.column("name", width=610, minwidth=320, stretch=True)
-        self.tree.column("status", width=185, minwidth=145, stretch=False, anchor="center")
+        self.tree.column("name", width=565, minwidth=300, stretch=True)
+        self.tree.column("status", width=230, minwidth=190, stretch=False, anchor="center")
         scrollbar = ttk.Scrollbar(list_frame, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=scrollbar.set)
         self.tree.pack(side="left", fill="both", expand=True)
@@ -258,6 +277,8 @@ class ConverterApp(TkinterDnD.Tk):
         action_frame.pack(fill="x", pady=(15, 0))
         self.open_button = ttk.Button(action_frame, text="打开输出目录", command=self._open_output)
         self.open_button.pack(side="left")
+        self.keys_button = ttk.Button(action_frame, text="本地密钥库", command=self._show_key_store)
+        self.keys_button.pack(side="left", padx=(8, 0))
         self.start_button = ttk.Button(
             action_frame,
             text="开始转换",
@@ -266,6 +287,15 @@ class ConverterApp(TkinterDnD.Tk):
             state="disabled",
         )
         self.start_button.pack(side="right")
+        self.format_box = ttk.Combobox(
+            action_frame,
+            textvariable=self.output_format,
+            values=[item.upper() for item in OUTPUT_FORMATS],
+            state="readonly",
+            width=7,
+        )
+        self.format_box.pack(side="right", padx=(8, 10))
+        tk.Label(action_frame, text="输出格式", bg=BG, fg=MUTED).pack(side="right")
 
         progress_frame = tk.Frame(container, bg=BG)
         progress_frame.pack(fill="x", pady=(18, 0))
@@ -387,10 +417,25 @@ class ConverterApp(TkinterDnD.Tk):
         self.count_label.configure(text=f"{count} 个文件")
         self.start_button.configure(state="normal" if count and not self.running else "disabled")
 
+    def _show_key_store(self):
+        try:
+            count = self.key_store.count()
+        except KeyStoreError as exc:
+            messagebox.showerror("本地密钥库", str(exc), parent=self)
+            return
+        messagebox.showinfo(
+            "本地密钥库",
+            f"已保存 {count} 条文件密钥。\n\n"
+            "成功解密的 MusicEx 文件会把 EKey 保存在这里；同一文件的副本再次转换时可直接使用。"
+            "Windows 使用当前用户的 DPAPI 加密密钥，不保存 QQ 登录凭据。\n\n"
+            f"保存位置：\n{self.key_store.path}",
+            parent=self,
+        )
+
     def _choose_output(self):
         if self.running:
             return
-        folder = filedialog.askdirectory(title="选择 MP3 保存目录", initialdir=self.output_dir.get())
+        folder = filedialog.askdirectory(title="选择音频保存目录", initialdir=self.output_dir.get())
         if folder:
             self.output_dir.set(folder)
 
@@ -407,7 +452,7 @@ class ConverterApp(TkinterDnD.Tk):
             return
         output = Path(self.output_dir.get()).expanduser()
         if not str(output).strip():
-            messagebox.showwarning("请选择保存目录", "请先选择 MP3 的保存目录。", parent=self)
+            messagebox.showwarning("请选择保存目录", "请先选择音频的保存目录。", parent=self)
             return
         tasks = [(item, path) for item, path in self.paths.items()]
         self.running = True
@@ -421,8 +466,11 @@ class ConverterApp(TkinterDnD.Tk):
         from qq_ekey import EKeyFetcher
 
         ekey_fetcher = EKeyFetcher()
+        output_format = self.output_format.get().lower()
         worker = threading.Thread(
-            target=self._worker, args=(tasks, output, ekey_fetcher), daemon=True
+            target=self._worker,
+            args=(tasks, output, ekey_fetcher, output_format),
+            daemon=True,
         )
         worker.start()
 
@@ -432,21 +480,34 @@ class ConverterApp(TkinterDnD.Tk):
             self.folder_button,
             self.clear_button,
             self.browse_button,
+            self.keys_button,
             self.start_button,
         ):
             widget.configure(state=state)
         self.output_entry.configure(state=state)
+        self.format_box.configure(state="disabled" if state == "disabled" else "readonly")
 
-    def _worker(self, tasks, output, ekey_fetcher):
+    def _worker(self, tasks, output, ekey_fetcher, output_format):
         succeeded = 0
         failed = 0
         for index, (item, path) in enumerate(tasks, start=1):
             self.events.put(("row", item, "转换中…", ""))
             self.events.put(("working", index, len(tasks), path.name))
             try:
-                result = convert_to_mp3(path, output, ekey_fetcher=ekey_fetcher)
+                result = convert_to_audio(
+                    path,
+                    output,
+                    output_format=output_format,
+                    ekey_fetcher=ekey_fetcher,
+                    key_store=self.key_store,
+                )
                 succeeded += 1
-                label = f"已完成 · {result.bitrate} kbps"
+                details = [result.output_format.upper()]
+                if result.bitrate:
+                    details.append(f"{result.bitrate} kbps")
+                if not result.transcoded:
+                    details.append("未重编码")
+                label = f"已完成 · {' · '.join(details)}"
                 self.events.put(("success", item, label, result.output))
             except Exception as exc:
                 failed += 1
@@ -484,7 +545,7 @@ class ConverterApp(TkinterDnD.Tk):
                     if failed:
                         self.status_text.set(f"完成 {succeeded} 个，失败 {failed} 个 · 双击失败项查看原因")
                     else:
-                        self.status_text.set(f"全部完成：{succeeded} 个 MP3 已保存")
+                        self.status_text.set(f"全部完成：{succeeded} 个音频文件已保存")
         except queue.Empty:
             pass
         self.after(100, self._poll_events)
