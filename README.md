@@ -196,11 +196,16 @@ qq_ekey.py             本机 QQ 音乐登录状态读取和官方接口取钥
 key_store.py           DPAPI 保护的本地 EKey 密钥库
 build.py               PyInstaller 打包脚本
 docs/app-screenshot.png README 中的真实界面截图
+docs/OPTIMIZATION_GUIDE.md 优化与问题修复指南
 app.ico                应用图标
 requirements.txt       固定版本的 Python 依赖
 QMC_LICENSE.txt        QMC 解码实现的第三方许可证
 QMUNLOCK_LICENSE.txt   自动取钥实现的第三方许可证
 ```
+
+## 优化与问题修复指南
+
+开发者可以在[《优化与问题修复指南》](docs/OPTIMIZATION_GUIDE.md)中查看空白输出目录、自动化测试、FFmpeg 超时与取消、密钥库并发、QMC 流式解密、启动速度和界面体验的具体修改步骤与验收方法。
 
 ## 参与贡献
 
